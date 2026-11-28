@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "nytcHints",
-    platforms: [.macOS(.v13), .iOS(.v17)],
+    platforms: [.macOS(.v13), .iOS(.v17), .tvOS(.v17)],
     products: [
         .executable(name: "nytcHints", targets: ["nytcHints"]),
         .library(name: "NytcHintsCore", targets: ["NytcHintsCore"]),

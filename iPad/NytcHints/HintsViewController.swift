@@ -4,14 +4,20 @@ import UIKit
 /// Pick a source and a date; shows that day's four hints.
 final class HintsViewController: UIViewController {
     private let sourceControl = UISegmentedControl(items: SourceName.allCases.map(\.source.name))
+    #if os(tvOS)
+    /// tvOS has no date picker; only today and yesterday are allowed anyway, so two segments do.
+    /// It's display-only: the source control is the one focusable thing, and Play/Pause flips the day.
+    private let dateControl = UISegmentedControl(items: ["Today", "Yesterday"])
+    #else
     private let datePicker = UIDatePicker()
+    private let refreshControl = UIRefreshControl()
+    #endif
     private let controls = UIStackView()
     private let controlsSpacer = UIView()
     private let cardsStack = UIStackView()
     private let contentStack = UIStackView()
     private let statusLabel = UILabel()
     private let spinner = UIActivityIndicatorView(style: .large)
-    private let refreshControl = UIRefreshControl()
 
     private var loadTask: Task<Void, Never>?
 
@@ -25,22 +31,34 @@ final class HintsViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "Connections Hints"
+        #if !os(tvOS)
         view.backgroundColor = .systemBackground
+        #endif
 
         sourceControl.selectedSegmentIndex = 0
         sourceControl.addTarget(self, action: #selector(selectionChanged), for: .valueChanged)
 
+        #if os(tvOS)
+        dateControl.selectedSegmentIndex = 0
+        dateControl.isUserInteractionEnabled = false
+        let playPause = UITapGestureRecognizer(target: self, action: #selector(playPausePressed))
+        playPause.allowedPressTypes = [UIPress.PressType.playPause.rawValue as NSNumber]
+        view.addGestureRecognizer(playPause)
+        let trailingControls: [UIView] = [dateControl]
+        #else
         datePicker.datePickerMode = .date
         datePicker.preferredDatePickerStyle = .compact
         datePicker.addTarget(self, action: #selector(selectionChanged), for: .valueChanged)
         updateDateLimits()
+        let trailingControls: [UIView] = [datePicker]
+        #endif
 
-        // Side by side, the spacer (not the picker or the segments) absorbs the extra width.
-        [sourceControl, datePicker].forEach { $0.setContentHuggingPriority(.required, for: .horizontal) }
+        // Side by side, the spacer (not the date control or the segments) absorbs the extra width.
+        ([sourceControl] + trailingControls).forEach { $0.setContentHuggingPriority(.required, for: .horizontal) }
         controlsSpacer.setContentHuggingPriority(.fittingSizeLevel, for: .horizontal)
         controls.addArrangedSubview(sourceControl)
         controls.addArrangedSubview(controlsSpacer)
-        controls.addArrangedSubview(datePicker)
+        trailingControls.forEach(controls.addArrangedSubview)
         controls.spacing = 16
         updateControlsLayout()
         registerForTraitChanges([UITraitHorizontalSizeClass.self, UITraitPreferredContentSizeCategory.self]) { (self: Self, _) in
@@ -66,11 +84,12 @@ final class HintsViewController: UIViewController {
         content.isLayoutMarginsRelativeArrangement = true
         content.translatesAutoresizingMaskIntoConstraints = false
 
-        refreshControl.addTarget(self, action: #selector(refreshPulled), for: .valueChanged)
-
         let scrollView = UIScrollView()
         scrollView.alwaysBounceVertical = true
+        #if !os(tvOS)
+        refreshControl.addTarget(self, action: #selector(refreshPulled), for: .valueChanged)
         scrollView.refreshControl = refreshControl
+        #endif
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.addSubview(content)
         view.addSubview(scrollView)
@@ -121,12 +140,27 @@ final class HintsViewController: UIViewController {
         controlsSpacer.isHidden = stacked
     }
 
+    /// The day being shown.
+    private var selectedDate: Date {
+        #if os(tvOS)
+        let calendar = Calendar.current
+        let startOfToday = calendar.startOfDay(for: Date())
+        return dateControl.selectedSegmentIndex == 1
+            ? calendar.date(byAdding: .day, value: -1, to: startOfToday) ?? startOfToday
+            : Date()
+        #else
+        datePicker.date
+        #endif
+    }
+
     /// Only today's puzzle matters, with yesterday's as the one step back.
     private func updateDateLimits() {
+        #if !os(tvOS)
         let calendar = Calendar.current
         let startOfToday = calendar.startOfDay(for: Date())
         datePicker.minimumDate = calendar.date(byAdding: .day, value: -1, to: startOfToday)
         datePicker.maximumDate = calendar.date(byAdding: .day, value: 1, to: startOfToday)?.addingTimeInterval(-1)
+        #endif
     }
 
     /// If the app was left open past midnight, roll the limits forward. The picker follows if it was showing
@@ -134,6 +168,11 @@ final class HintsViewController: UIViewController {
     @objc private func dayMayHaveChanged() {
         let today = PuzzleDate.today
         guard today != lastToday else { return }
+        #if os(tvOS)
+        // The segments are relative ("Today"/"Yesterday"), so they follow the new day on their own.
+        lastToday = today
+        loadHints()
+        #else
         let wasShowingToday = PuzzleDate(date: datePicker.date) == lastToday
         lastToday = today
         updateDateLimits()
@@ -142,11 +181,19 @@ final class HintsViewController: UIViewController {
             datePicker.setDate(Date(), animated: false)
             loadHints()
         }
+        #endif
     }
 
     @objc private func selectionChanged() {
         loadHints()
     }
+
+    #if os(tvOS)
+    @objc private func playPausePressed() {
+        dateControl.selectedSegmentIndex = dateControl.selectedSegmentIndex == 0 ? 1 : 0
+        loadHints()
+    }
+    #endif
 
     @objc private func refreshPulled() {
         loadHints(useCache: false)
@@ -154,7 +201,7 @@ final class HintsViewController: UIViewController {
 
     private func loadHints(useCache: Bool = true) {
         let source = SourceName.allCases[sourceControl.selectedSegmentIndex].source
-        let date = PuzzleDate(date: datePicker.date)
+        let date = PuzzleDate(date: selectedDate)
         let cacheKey = "\(source.name)|\(date)"
 
         loadTask?.cancel()
@@ -162,14 +209,14 @@ final class HintsViewController: UIViewController {
         cardsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
 
         if useCache, let hints = cache[cacheKey] {
-            refreshControl.endRefreshing()
+            endRefreshing()
             spinner.stopAnimating()
             show(hints)
             return
         }
 
         // The refresh control is its own progress indicator while it's pulled down.
-        if !refreshControl.isRefreshing {
+        if !isRefreshing {
             spinner.startAnimating()
         }
 
@@ -177,7 +224,7 @@ final class HintsViewController: UIViewController {
             let result = await Fetcher().fetch(source, for: date)
             guard !Task.isCancelled, let self else { return }
             spinner.stopAnimating()
-            refreshControl.endRefreshing()
+            endRefreshing()
             switch result {
             case .success(let hints):
                 cache[cacheKey] = hints
@@ -188,6 +235,20 @@ final class HintsViewController: UIViewController {
                 UIAccessibility.post(notification: .announcement, argument: message)
             }
         }
+    }
+
+    private var isRefreshing: Bool {
+        #if os(tvOS)
+        false
+        #else
+        refreshControl.isRefreshing
+        #endif
+    }
+
+    private func endRefreshing() {
+        #if !os(tvOS)
+        refreshControl.endRefreshing()
+        #endif
     }
 
     private func show(_ hints: [Hint]) {
@@ -202,15 +263,26 @@ final class HintsViewController: UIViewController {
 }
 
 private extension HintError {
+    /// How to retry depends on the platform: tvOS has no pull-to-refresh.
+    static var retry: String {
+        #if os(tvOS)
+        "switch sources, or press Play/Pause to switch days, to try again"
+        #else
+        "pull down to try again"
+        #endif
+    }
+
+    static var retryCapitalized: String { retry.prefix(1).uppercased() + retry.dropFirst() }
+
     /// Plain-language text for the status label. The technical `description` stays for the command-line tool.
     var userMessage: String {
         switch self {
         case .network:
-            "Couldn't reach the site. Check your connection, then pull down to try again."
+            "Couldn't reach the site. Check your connection, then \(Self.retry)."
         case .badStatus(404):
-            "No hints have been posted for this date yet. Pull down to try again."
+            "No hints have been posted for this date yet. \(Self.retryCapitalized)."
         case .badStatus:
-            "The site had a problem. Pull down to try again later."
+            "The site had a problem. \(Self.retryCapitalized) later."
         case .answersDetected:
             "This page looked like it gave away the answers, so no hints are shown. Try another source."
         case .parse, .invalidDate:

@@ -14,9 +14,19 @@ public struct CNETSource: HintSource {
     private static let anchorDate = PuzzleDate(year: 2026, month: 10, day: 31)!
     private static let anchorNumber = 1238
 
+    /// From 2026-11-30 the slug reads `...-december-4-puzzle-1272`; earlier articles omit `puzzle`.
     public func url(for date: PuzzleDate) -> URL {
+        url(for: date, withPuzzle: true)
+    }
+
+    public func fallbackURLs(for date: PuzzleDate) -> [URL] {
+        [url(for: date, withPuzzle: false)]
+    }
+
+    private func url(for date: PuzzleDate, withPuzzle: Bool) -> URL {
         let number = Self.anchorNumber + date.days(since: Self.anchorDate)
-        return URL(string: "https://www.cnet.com/tech/gaming/todays-nyt-connections-hints-answers-\(date.monthName)-\(date.day)-\(number)/")!
+        let puzzle = withPuzzle ? "-puzzle" : ""
+        return URL(string: "https://www.cnet.com/tech/gaming/todays-nyt-connections-hints-answers-\(date.monthName)-\(date.day)\(puzzle)-\(number)/")!
     }
 
     public func parse(_ data: Data, for date: PuzzleDate) throws(HintError) -> [Hint] {

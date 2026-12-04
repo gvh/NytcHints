@@ -29,7 +29,22 @@ public struct Fetcher: Sendable {
     }
 
     public func fetch(_ source: any HintSource, for date: PuzzleDate) async -> Result<[Hint], HintError> {
-        var request = URLRequest(url: source.url(for: date))
+        var body = await get(source.url(for: date))
+        for url in source.fallbackURLs(for: date) {
+            guard case .failure(.badStatus(404)) = body else { break }
+            body = await get(url)
+        }
+
+        switch body {
+        case .success(let data):
+            return Result { () throws(HintError) in try source.parse(data, for: date).validated() }
+        case .failure(let error):
+            return .failure(error)
+        }
+    }
+
+    private func get(_ url: URL) async -> Result<Data, HintError> {
+        var request = URLRequest(url: url)
         request.timeoutInterval = timeout
         request.setValue("nytcHints/0.1", forHTTPHeaderField: "User-Agent")
 
@@ -44,7 +59,6 @@ public struct Fetcher: Sendable {
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             return .failure(.badStatus(http.statusCode))
         }
-
-        return Result { () throws(HintError) in try source.parse(data, for: date).validated() }
+        return .success(data)
     }
 }

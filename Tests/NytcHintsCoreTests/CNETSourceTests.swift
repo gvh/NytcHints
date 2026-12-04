@@ -7,9 +7,17 @@ struct CNETSourceTests {
     let date = PuzzleDate(year: 2026, month: 9, day: 17)!
 
     @Test func buildsDatedURL() {
-        #expect(source.url(for: PuzzleDate(year: 2026, month: 10, day: 31)!).absoluteString
-            == "https://www.cnet.com/tech/gaming/todays-nyt-connections-hints-answers-october-31-1238/")
-        #expect(source.url(for: date).absoluteString.hasSuffix("-september-17-1194/"))
+        let december4 = PuzzleDate(year: 2026, month: 12, day: 4)!
+        #expect(source.url(for: december4).absoluteString
+            == "https://www.cnet.com/tech/gaming/todays-nyt-connections-hints-answers-december-4-puzzle-1272/")
+        #expect(source.url(for: date).absoluteString.hasSuffix("-september-17-puzzle-1194/"))
+    }
+
+    /// Articles through 2026-11-29 have no `-puzzle` in the slug.
+    @Test func fallsBackToSlugWithoutPuzzle() {
+        let november28 = PuzzleDate(year: 2026, month: 11, day: 28)!
+        #expect(source.fallbackURLs(for: november28).map(\.absoluteString)
+            == ["https://www.cnet.com/tech/gaming/todays-nyt-connections-hints-answers-november-28-1266/"])
     }
 
     /// Markup mirrors the live page (2026-09-17), with made-up answer sections after the hints.

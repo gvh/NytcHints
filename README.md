@@ -22,7 +22,7 @@ Each source is a URL plus a parser for the response.
 
 ## App (iPhone, iPad and Apple TV)
 
-`iPad/NytcHints.xcodeproj` is a UIKit app (displayed as "Connections") that runs on iPhone, iPad and Apple TV, iOS and tvOS 17 or later. The folder is still named `iPad` for historical reasons. The app uses the `NytcHintsCore` library from this package, the same code the command-line tool uses, so a new or fixed source works in both.
+`App/NytcHints.xcodeproj` is a UIKit app (displayed as "Connections") that runs on iPhone, iPad and Apple TV, iOS and tvOS 17 or later. The app uses the `NytcHintsCore` library from this package, the same code the command-line tool uses, so a new or fixed source works in both.
 
 ### Requirements
 
@@ -38,5 +38,5 @@ The `NytcHintsUITests` target holds smoke tests for the screen (controls, source
 
 - `Sources/NytcHintsCore/`: shared models, sources, parsing and fetching
 - `Sources/nytcHints/`: command-line argument handling and terminal output
-- `iPad/NytcHints/`: app UI (iPhone, iPad and Apple TV)
+- `App/NytcHints/`: app UI (iPhone, iPad and Apple TV)
 - `Tests/NytcHintsCoreTests/`: tests for the shared code

@@ -14,7 +14,7 @@ A command-line tool that shows hints for the NY Times Connections puzzle, so you
 
 Each source is a URL plus a parser for the response.
 
-1. Create a public type in `Sources/NytcHintsCore/Sources/` that conforms to `HintSource`:
+1. Create a public type in `Sources/NytcHintsCore/Providers/` that conforms to `HintSource`:
    - `url(for:)` builds the page or API URL for a `PuzzleDate`.
    - `parse(_:for:)` turns the response `Data` into `[Hint]`. It must return hints only, never the answers.
 2. Add a case for it to `SourceName` in `SourceRegistry.swift`.

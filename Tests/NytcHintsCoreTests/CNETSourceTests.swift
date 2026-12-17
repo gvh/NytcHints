@@ -16,8 +16,15 @@ struct CNETSourceTests {
     /// Articles through 2026-11-29 have no `-puzzle` in the slug.
     @Test func fallsBackToSlugWithoutPuzzle() {
         let november28 = PuzzleDate(year: 2026, month: 11, day: 28)!
-        #expect(source.fallbackURLs(for: november28).map(\.absoluteString)
-            == ["https://www.cnet.com/tech/gaming/todays-nyt-connections-hints-answers-november-28-1266/"])
+        #expect(source.fallbackURLs(for: november28).first?.absoluteString
+            == "https://www.cnet.com/tech/gaming/todays-nyt-connections-hints-answers-november-28-1266/")
+    }
+
+    /// CNET published 2026-12-05 as `odays-nyt-...`.
+    @Test func fallsBackToMisspelledSlug() {
+        let december5 = PuzzleDate(year: 2026, month: 12, day: 5)!
+        #expect(source.fallbackURLs(for: december5).last?.absoluteString
+            == "https://www.cnet.com/tech/gaming/odays-nyt-connections-hints-answers-december-5-puzzle-1273/")
     }
 
     /// Markup mirrors the live page (2026-09-17), with made-up answer sections after the hints.

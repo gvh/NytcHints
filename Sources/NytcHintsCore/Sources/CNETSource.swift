@@ -19,14 +19,18 @@ public struct CNETSource: HintSource {
         url(for: date, withPuzzle: true)
     }
 
+    /// The second fallback is for 2026-12-05, which CNET published as `odays-nyt-...` (typo in the slug).
     public func fallbackURLs(for date: PuzzleDate) -> [URL] {
-        [url(for: date, withPuzzle: false)]
+        [
+            url(for: date, withPuzzle: false),
+            url(for: date, withPuzzle: true, prefix: "odays"),
+        ]
     }
 
-    private func url(for date: PuzzleDate, withPuzzle: Bool) -> URL {
+    private func url(for date: PuzzleDate, withPuzzle: Bool, prefix: String = "todays") -> URL {
         let number = Self.anchorNumber + date.days(since: Self.anchorDate)
         let puzzle = withPuzzle ? "-puzzle" : ""
-        return URL(string: "https://www.cnet.com/tech/gaming/todays-nyt-connections-hints-answers-\(date.monthName)-\(date.day)\(puzzle)-\(number)/")!
+        return URL(string: "https://www.cnet.com/tech/gaming/\(prefix)-nyt-connections-hints-answers-\(date.monthName)-\(date.day)\(puzzle)-\(number)/")!
     }
 
     public func parse(_ data: Data, for date: PuzzleDate) throws(HintError) -> [Hint] {

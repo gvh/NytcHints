@@ -1,7 +1,7 @@
 import XCTest
 
 /// Smoke tests for the hints screen. They use the live sites, so they accept either outcome of a
-/// load (four cards, or a status message) and check that the screen stays usable in both.
+/// load (cards, or a status message) and check that the screen stays usable in both.
 final class NytcHintsUITests: XCTestCase {
     private var app: XCUIApplication!
 
@@ -11,7 +11,7 @@ final class NytcHintsUITests: XCTestCase {
         app.launch()
     }
 
-    /// Cards expose "<Color> hint: …" (or "<Color> hint withheld: …") as their accessibility label.
+    /// Cards expose "<Color> hint from <Source>: …" (or "<Color> hint from <Source> withheld: …") as their accessibility label.
     private func card(_ color: String) -> XCUIElement {
         app.descendants(matching: .any)
             .matching(NSPredicate(format: "label BEGINSWITH %@", "\(color) hint"))
@@ -30,38 +30,38 @@ final class NytcHintsUITests: XCTestCase {
 
     func testShowsTitleAndControls() {
         XCTAssertTrue(app.navigationBars["Connections Hints"].waitForExistence(timeout: 5))
-        let sources = app.segmentedControls.firstMatch
-        XCTAssertTrue(sources.exists)
-        for name in ["CNET", "Mashable", "TechRadar"] {
-            XCTAssertTrue(sources.buttons[name].exists, "Missing \(name) segment")
+        for color in ["Yellow", "Green", "Blue", "Purple"] {
+            XCTAssertTrue(app.buttons["tab-\(color.lowercased())"].exists, "Missing \(color) tab")
         }
         XCTAssertTrue(app.datePickers.firstMatch.exists)
     }
 
-    func testCnetIsSelectedByDefault() {
-        XCTAssertTrue(app.segmentedControls.buttons["CNET"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.segmentedControls.buttons["CNET"].isSelected)
+    func testYellowIsSelectedByDefault() {
+        XCTAssertTrue(app.buttons["tab-yellow"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["tab-yellow"].isSelected)
+        XCTAssertFalse(app.buttons["tab-green"].isSelected)
     }
 
-    func testLoadShowsFourCardsOrAStatusMessage() {
+    func testLoadShowsCardsOrAStatusMessage() {
         waitForLoad()
         if status.exists {
             XCTAssertFalse(status.label.isEmpty)
             XCTAssertFalse(card("Yellow").exists, "Cards and an error shouldn't show together")
         } else {
-            for color in ["Yellow", "Green", "Blue", "Purple"] {
-                XCTAssertTrue(card(color).exists, "Missing \(color) card")
-            }
+            XCTAssertTrue(card("Yellow").exists, "Missing Yellow card")
         }
     }
 
-    func testSwitchingSourcesSelectsEachSegmentAndReloads() {
-        for name in ["Mashable", "TechRadar", "CNET"] {
-            let segment = app.segmentedControls.buttons[name]
-            XCTAssertTrue(segment.waitForExistence(timeout: 5))
-            segment.tap()
-            XCTAssertTrue(segment.isSelected, "\(name) should be selected after tapping")
-            waitForLoad()
+    func testSwitchingTabsSelectsEachColorAndShowsItsCards() {
+        waitForLoad()
+        for color in ["Green", "Blue", "Purple", "Yellow"] {
+            let tab = app.buttons["tab-\(color.lowercased())"]
+            XCTAssertTrue(tab.waitForExistence(timeout: 5))
+            tab.tap()
+            XCTAssertTrue(tab.isSelected, "\(color) should be selected after tapping")
+            if !status.exists {
+                XCTAssertTrue(card(color).waitForExistence(timeout: 5), "Missing \(color) card")
+            }
         }
     }
 }

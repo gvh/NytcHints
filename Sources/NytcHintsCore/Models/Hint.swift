@@ -58,6 +58,20 @@ public struct Hint: Equatable, Sendable {
         }
         return capsWords.count >= 4
     }
+
+    /// True when `text` contains four or more of the day's board words as whole words, ignoring case.
+    /// That's a list of answers however it's punctuated ("fuel, hardware, and tools" is fine unless
+    /// those really are the answers). Four is the size of a group, so a hint can't name a whole group without it.
+    public static func containsAnswerWords(_ text: String, boardWords: Set<String>) -> Bool {
+        let tokens = text.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map { $0.uppercased() }
+        let words = Set(tokens)
+        // Board entries can be several words ("ICE CREAM"), so those are matched as a phrase.
+        let padded = " " + tokens.joined(separator: " ") + " "
+        let found = boardWords.filter { word in
+            word.contains(" ") ? padded.contains(" \(word) ") : words.contains(word)
+        }
+        return found.count >= 4
+    }
 }
 
 extension [Hint] {
@@ -66,7 +80,10 @@ extension [Hint] {
     /// A hint that looks like an answer list is replaced with a placeholder, so only that one is
     /// excluded and the rest still show. If every hint looks like an answer list, the page is
     /// probably the answers section, so the whole set is rejected.
-    public func validated() throws(HintError) -> [Hint] {
+    ///
+    /// A hint is flagged when either rule trips: the punctuation-based `looksLikeAnswerList` guess,
+    /// or, when the day's `boardWords` are known, containing four of them.
+    public func validated(boardWords: Set<String>? = nil) throws(HintError) -> [Hint] {
         var byColor: [HintColor: Hint] = [:]
         for hint in self {
             guard byColor.updateValue(hint, forKey: hint.color) == nil else {
@@ -79,7 +96,10 @@ extension [Hint] {
         }
 
         let ordered = HintColor.allCases.map { byColor[$0]! }
-        let flagged = ordered.filter { Hint.looksLikeAnswerList($0.text) }
+        let flagged = ordered.filter { hint in
+            Hint.looksLikeAnswerList(hint.text)
+                || (boardWords.map { Hint.containsAnswerWords(hint.text, boardWords: $0) } ?? false)
+        }
         guard flagged.count < ordered.count else { throw .answersDetected }
         // The original text is never kept, so a withheld answer can't reach the UI or output.
         return ordered.map { hint in

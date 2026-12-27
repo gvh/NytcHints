@@ -1,19 +1,19 @@
 import NytcHintsCore
 import UIKit
 
-/// One colored card showing a group's color name and its hint.
+/// One colored card showing a source's name and its hint for the selected color.
 final class HintCardView: UIView {
     private let colorLabel = UILabel()
     private let hintLabel = UILabel()
 
-    init(hint: Hint) {
+    init(sourceName: String, hint: Hint) {
         super.init(frame: .zero)
 
         backgroundColor = hint.color.fillColor
         layer.cornerRadius = 14
         layer.cornerCurve = .continuous
 
-        colorLabel.text = hint.color.label.uppercased()
+        colorLabel.text = sourceName.uppercased()
         colorLabel.font = .scaled(.caption1, weight: .bold)
         // 75% black keeps at least 5:1 contrast on all four tile colors (60% was 3.7:1 on purple).
         colorLabel.textColor = UIColor.black.withAlphaComponent(0.75)
@@ -45,8 +45,8 @@ final class HintCardView: UIView {
 
         isAccessibilityElement = true
         accessibilityLabel = hint.isWithheld
-            ? "\(hint.color.label) hint withheld: it looked like it gave away the answers"
-            : "\(hint.color.label) hint: \(hint.text)"
+            ? "\(hint.color.label) hint from \(sourceName) withheld: it looked like it gave away the answers"
+            : "\(hint.color.label) hint from \(sourceName): \(hint.text)"
     }
 
     @available(*, unavailable)

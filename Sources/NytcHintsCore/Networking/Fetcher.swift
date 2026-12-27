@@ -14,10 +14,11 @@ public struct Fetcher: Sendable {
     }
 
     public func fetchAll(_ sources: [any HintSource], for date: PuzzleDate) async -> [HintSet] {
-        await withTaskGroup(of: (Int, HintSet).self) { group in
+        let board = boardWordsTask(for: date)
+        return await withTaskGroup(of: (Int, HintSet).self) { group in
             for (index, source) in sources.enumerated() {
                 group.addTask {
-                    (index, HintSet(sourceName: source.name, result: await fetch(source, for: date)))
+                    (index, HintSet(sourceName: source.name, result: await fetch(source, for: date, board: board)))
                 }
             }
             var results: [(Int, HintSet)] = []
@@ -28,7 +29,17 @@ public struct Fetcher: Sendable {
         }
     }
 
-    public func fetch(_ source: any HintSource, for date: PuzzleDate) async -> Result<[Hint], HintError> {
+    /// Starts fetching the day's board words. Pass the task to `fetch` for each source so they share one request.
+    public func boardWordsTask(for date: PuzzleDate) -> Task<Set<String>?, Never> {
+        Task { await boardWords(for: date) }
+    }
+
+    /// Fetches one source. `board` is the shared board-word request from `boardWordsTask`; without it
+    /// the board is fetched here.
+    public func fetch(
+        _ source: any HintSource, for date: PuzzleDate, board: Task<Set<String>?, Never>? = nil
+    ) async -> Result<[Hint], HintError> {
+        let board = board ?? boardWordsTask(for: date)
         var body = await get(source.url(for: date))
         for url in source.fallbackURLs(for: date) {
             guard case .failure(.badStatus(404)) = body else { break }
@@ -37,9 +48,40 @@ public struct Fetcher: Sendable {
 
         switch body {
         case .success(let data):
-            return Result { () throws(HintError) in try source.parse(data, for: date).validated() }
+            // Started before the page request, so by now it's normally done.
+            let boardWords = await board.value
+            return Result { () throws(HintError) in
+                try source.parse(data, for: date).validated(boardWords: boardWords)
+            }
         case .failure(let error):
             return .failure(error)
+        }
+    }
+
+    /// The 16 words on the day's board, from the NYT's own puzzle feed, or nil if unavailable.
+    /// Used only to recognize hints that give the answers away. The words are never shown.
+    public func boardWords(for date: PuzzleDate) async -> Set<String>? {
+        guard let url = URL(string: "https://www.nytimes.com/svc/connections/v2/\(date).json"),
+              case .success(let data) = await get(url),
+              let puzzle = try? JSONDecoder().decode(NYTPuzzle.self, from: data),
+              puzzle.printDate == "\(date)"
+        else { return nil }
+        let words = Set(puzzle.categories.flatMap(\.cards).map { $0.content.uppercased() })
+        // Anything but a full board means the feed changed shape, so don't trust it.
+        return words.count == 16 ? words : nil
+    }
+
+    private struct NYTPuzzle: Decodable {
+        struct Category: Decodable {
+            struct Card: Decodable { let content: String }
+            let cards: [Card]
+        }
+        let printDate: String
+        let categories: [Category]
+
+        enum CodingKeys: String, CodingKey {
+            case printDate = "print_date"
+            case categories
         }
     }
 

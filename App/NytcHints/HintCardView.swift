@@ -2,12 +2,20 @@ import NytcHintsCore
 import UIKit
 
 /// One colored card showing a source's name and its hint for the selected color.
+///
+/// A withheld hint shows its placeholder and a "Show hint anyway" button. Tapping it calls `onReveal`;
+/// the owner then rebuilds the card with `isRevealed` set, which shows the hidden text.
 final class HintCardView: UIView {
     private let colorLabel = UILabel()
     private let hintLabel = UILabel()
+    private let revealButton = UIButton(type: .system)
 
-    init(sourceName: String, hint: Hint) {
+    init(sourceName: String, hint: Hint, isRevealed: Bool = false, onReveal: (() -> Void)? = nil) {
         super.init(frame: .zero)
+
+        // The hidden text is read only here, and only once the reader has asked for it.
+        let revealedText = isRevealed ? hint.hiddenText : nil
+        let canReveal = hint.isWithheld && hint.hiddenText != nil && !isRevealed
 
         backgroundColor = hint.color.fillColor
         layer.cornerRadius = 14
@@ -19,8 +27,8 @@ final class HintCardView: UIView {
         colorLabel.textColor = UIColor.black.withAlphaComponent(0.75)
         colorLabel.adjustsFontForContentSizeCategory = true
 
-        hintLabel.text = hint.text
-        if hint.isWithheld {
+        hintLabel.text = revealedText ?? hint.text
+        if hint.isWithheld, revealedText == nil {
             // Make it clear the app hid this hint, so it doesn't read as the source having none.
             hintLabel.font = .scaled(.body, weight: .regular).italic()
             hintLabel.textColor = UIColor.black.withAlphaComponent(0.75)
@@ -35,6 +43,25 @@ final class HintCardView: UIView {
         stack.axis = .vertical
         stack.spacing = 6
         stack.translatesAutoresizingMaskIntoConstraints = false
+
+        if canReveal {
+            var configuration = UIButton.Configuration.tinted()
+            configuration.title = "Show hint anyway"
+            configuration.baseForegroundColor = .black
+            configuration.baseBackgroundColor = .white
+            configuration.cornerStyle = .capsule
+            configuration.buttonSize = .small
+            revealButton.configuration = configuration
+            revealButton.accessibilityIdentifier = "revealHint"
+            revealButton.accessibilityHint = "Shows this hint even though it may give away the answers"
+            revealButton.addAction(UIAction { _ in onReveal?() }, for: .touchUpInside)
+            // Left-aligned at its natural size, not stretched across the card.
+            let row = UIStackView(arrangedSubviews: [revealButton, UIView()])
+            row.axis = .horizontal
+            stack.addArrangedSubview(row)
+            stack.setCustomSpacing(12, after: hintLabel)
+        }
+
         addSubview(stack)
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: topAnchor, constant: 18),
@@ -43,10 +70,19 @@ final class HintCardView: UIView {
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -22),
         ])
 
-        isAccessibilityElement = true
-        accessibilityLabel = hint.isWithheld
-            ? "\(hint.color.label) hint from \(sourceName) withheld: it looked like it gave away the answers"
-            : "\(hint.color.label) hint from \(sourceName): \(hint.text)"
+        let withheldLabel = "\(hint.color.label) hint from \(sourceName) withheld: it may give away the answers"
+        if canReveal {
+            // The button must stay reachable, so the card can't be one combined element.
+            isAccessibilityElement = false
+            hintLabel.isAccessibilityElement = true
+            hintLabel.accessibilityLabel = withheldLabel
+            accessibilityElements = [hintLabel, revealButton]
+        } else {
+            isAccessibilityElement = true
+            accessibilityLabel = hint.isWithheld && revealedText == nil
+                ? withheldLabel
+                : "\(hint.color.label) hint from \(sourceName): \(revealedText ?? hint.text)"
+        }
     }
 
     @available(*, unavailable)

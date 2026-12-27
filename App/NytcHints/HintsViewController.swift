@@ -27,6 +27,10 @@ final class HintsViewController: UIViewController {
     /// Failures aren't stored, so pulling down always retries them.
     private var cache: [String: [Hint]] = [:]
 
+    /// Withheld hints the reader chose to show ("source|date|color"). Kept for the session so
+    /// switching tabs or dates doesn't hide them again. Nothing is saved to disk.
+    private var revealed: Set<String> = []
+
     /// The sources, in display order.
     private let sources = SourceName.allCases.map(\.source)
 
@@ -336,7 +340,15 @@ final class HintsViewController: UIViewController {
             if let hints = cache[cacheKey(source, loadedDate)] {
                 anyLoaded = true
                 if let hint = hints.first(where: { $0.color == selectedColor }) {
-                    cardsStack.addArrangedSubview(HintCardView(sourceName: source.name, hint: hint))
+                    let revealKey = "\(cacheKey(source, loadedDate))|\(hint.color.rawValue)"
+                    cardsStack.addArrangedSubview(HintCardView(
+                        sourceName: source.name,
+                        hint: hint,
+                        isRevealed: revealed.contains(revealKey),
+                        onReveal: { [weak self] in
+                            self?.revealed.insert(revealKey)
+                            self?.render()
+                        }))
                 }
             } else if let error = failures[source.name] {
                 cardsStack.addArrangedSubview(failureRow(source: source, error: error))

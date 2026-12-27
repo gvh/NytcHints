@@ -51,7 +51,8 @@ public struct Fetcher: Sendable {
             // Started before the page request, so by now it's normally done.
             let boardWords = await board.value
             return Result { () throws(HintError) in
-                try source.parse(data, for: date).validated(boardWords: boardWords)
+                try source.parse(data, for: date)
+                    .validated(boardWords: boardWords, withholdAll: source.withholdsAllHints)
             }
         case .failure(let error):
             return .failure(error)

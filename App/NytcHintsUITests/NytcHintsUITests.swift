@@ -64,4 +64,22 @@ final class NytcHintsUITests: XCTestCase {
             }
         }
     }
+
+    /// Nerdschalk's hints are all withheld, so its card offers "Show hint anyway". Revealing swaps the
+    /// placeholder for the hint and removes the button.
+    func testShowHintAnywayRevealsAWithheldHint() {
+        waitForLoad()
+        let reveal = app.buttons["revealHint"].firstMatch
+        guard reveal.waitForExistence(timeout: 20) else {
+            // The site was unavailable, so there was no withheld card to try.
+            XCTAssertTrue(status.exists || app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'unavailable' OR label CONTAINS 'Couldn'")).count > 0,
+                          "Neither a reveal button nor an error was shown")
+            return
+        }
+        let withheld = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'withheld'")).firstMatch
+        XCTAssertTrue(withheld.exists, "The withheld card should say it is withheld")
+        reveal.tap()
+        XCTAssertFalse(app.buttons["revealHint"].firstMatch.waitForExistence(timeout: 3), "Button should go away once revealed")
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'withheld'")).firstMatch.exists)
+    }
 }

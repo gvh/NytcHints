@@ -16,17 +16,27 @@ public struct Hint: Equatable, Sendable {
     public var color: HintColor
     public var text: String
 
-    /// True when the real text was replaced because it looked like the answers.
+    /// True when the real text was replaced by a placeholder (see `text`).
     public var isWithheld: Bool
 
-    public init(color: HintColor, text: String, isWithheld: Bool = false) {
+    /// The real text of a withheld hint, kept only so the reader can choose to reveal it.
+    ///
+    /// Nothing but an explicit "show anyway" action may read this. `text` is always the placeholder
+    /// for a withheld hint, so printing or displaying `text` can never leak it.
+    public var hiddenText: String?
+
+    public init(color: HintColor, text: String, isWithheld: Bool = false, hiddenText: String? = nil) {
         self.color = color
         self.text = text
         self.isWithheld = isWithheld
+        self.hiddenText = hiddenText
     }
 
     /// Shown in place of a hint that looked like an answer list.
     public static let withheldText = "Hidden: this hint looked like it gave away the answers."
+
+    /// Shown in place of every hint from a source that is withheld as a whole (`HintSource.withholdsAllHints`).
+    public static let sourceWithheldText = "Hidden: this source's hints are too revealing."
 
     /// Parses a "Yellow: Bendable" line. `labelCorrections` maps a site's known misspellings
     /// (lowercased) to the intended color label.
@@ -41,18 +51,29 @@ public struct Hint: Equatable, Sendable {
         return Hint(color: color, text: text)
     }
 
-    /// True when `text` looks like the group's answer words rather than a hint:
-    /// four or more items separated by commas, semicolons, slashes, bullets or line breaks
-    /// ("BEND, FLEX, TWIST, TURN"), three items ending in "and"/"&" ("bend, flex, twist and turn"),
-    /// or four or more all-caps words ("BEND FLEX TWIST TURN").
+    /// True when `text` looks like the group's answer words rather than a hint.
+    ///
+    /// Safety comes first: these rules deliberately over-suppress. A real hint that happens to
+    /// look like a list is hidden too, because an answer leaking is far worse than a hint missing.
+    /// Each rule says why it exists.
     public static func looksLikeAnswerList(_ text: String) -> Bool {
         let items = text
             .split(whereSeparator: { ",;/|•·\n".contains($0) })
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
+
+        // Rule 1: four or more items separated by commas, semicolons, slashes, bullets or line breaks
+        // ("BEND, FLEX, TWIST, TURN"). A group has exactly four answers, so four items in a row is
+        // the shape of the answer line, however the site punctuates it.
         if items.count >= 4 { return true }
+
+        // Rule 2: three items where the last starts with "and"/"&" ("bend, flex, twist and turn").
+        // That's a four-item list whose last separator is a word, which Rule 1 can't see.
+        // Over-suppresses natural hints such as "the fuel, hardware, and tools around a hearth".
         if items.count == 3, items[2].contains(/(?i)^(and|&)\s|\s(and|&)\s/) { return true }
 
+        // Rule 3: four or more all-caps words ("BEND FLEX TWIST TURN"). Sites print answers in capitals
+        // and sometimes drop the punctuation, which gets past Rules 1 and 2.
         let capsWords = text.split(whereSeparator: { !$0.isLetter }).filter { word in
             word.count >= 2 && word.allSatisfy(\.isUppercase)
         }
@@ -60,8 +81,11 @@ public struct Hint: Equatable, Sendable {
     }
 
     /// True when `text` contains four or more of the day's board words as whole words, ignoring case.
-    /// That's a list of answers however it's punctuated ("fuel, hardware, and tools" is fine unless
-    /// those really are the answers). Four is the size of a group, so a hint can't name a whole group without it.
+    ///
+    /// Rule 4, and the only one that knows the real answers. Four is a whole group, so a hint
+    /// containing four board words may be naming one however it's punctuated (even with no commas
+    /// or capitals, which gets past Rules 1 to 3). Fewer than four is allowed because hints
+    /// often echo one or two answers legitimately, and a group can't be named with fewer.
     public static func containsAnswerWords(_ text: String, boardWords: Set<String>) -> Bool {
         let tokens = text.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map { $0.uppercased() }
         let words = Set(tokens)
@@ -81,9 +105,12 @@ extension [Hint] {
     /// excluded and the rest still show. If every hint looks like an answer list, the page is
     /// probably the answers section, so the whole set is rejected.
     ///
-    /// A hint is flagged when either rule trips: the punctuation-based `looksLikeAnswerList` guess,
-    /// or, when the day's `boardWords` are known, containing four of them.
-    public func validated(boardWords: Set<String>? = nil) throws(HintError) -> [Hint] {
+    /// A hint is flagged when any rule trips: the punctuation-based `looksLikeAnswerList` guess,
+    /// or, when the day's `boardWords` are known, containing four of them. With `withholdAll`
+    /// (Rule 6), every hint is flagged.
+    ///
+    /// A flagged hint keeps its real text in `Hint.hiddenText`, so the reader can choose to reveal it.
+    public func validated(boardWords: Set<String>? = nil, withholdAll: Bool = false) throws(HintError) -> [Hint] {
         var byColor: [HintColor: Hint] = [:]
         for hint in self {
             guard byColor.updateValue(hint, forKey: hint.color) == nil else {
@@ -100,10 +127,26 @@ extension [Hint] {
             Hint.looksLikeAnswerList(hint.text)
                 || (boardWords.map { Hint.containsAnswerWords(hint.text, boardWords: $0) } ?? false)
         }
-        guard flagged.count < ordered.count else { throw .answersDetected }
-        // The original text is never kept, so a withheld answer can't reach the UI or output.
+        // Rule 5: if every hint is flagged, the page is almost certainly the answers section, not a
+        // hints section, so none of it can be trusted and the whole set is rejected.
+        // Not applied with `withholdAll` (Rule 6): there every hint is withheld on purpose, so
+        // "all flagged" says nothing about the page.
+        if !withholdAll {
+            guard flagged.count < ordered.count else { throw .answersDetected }
+        }
+        // Why a withheld hint is replaced rather than hidden: the placeholder tells the reader the app
+        // held it back, so it doesn't look like the source had none. `text` becomes the placeholder,
+        // and the real text moves to `hiddenText`, which only an explicit "show anyway" may read.
+        // That keeps a withheld answer out of the UI and the command-line output by default.
         return ordered.map { hint in
-            flagged.contains(hint) ? Hint(color: hint.color, text: Hint.withheldText, isWithheld: true) : hint
+            guard withholdAll || flagged.contains(hint) else { return hint }
+            // A hint that also looks like answers gets the stronger placeholder.
+            let looksLikeAnswers = flagged.contains(hint)
+            return Hint(
+                color: hint.color,
+                text: looksLikeAnswers ? Hint.withheldText : Hint.sourceWithheldText,
+                isWithheld: true,
+                hiddenText: hint.text)
         }
     }
 }

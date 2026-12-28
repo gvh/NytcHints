@@ -5,7 +5,9 @@ import UIKit
 final class HintsViewController: UIViewController {
     private let tabsStack = UIStackView()
     private var tabButtons: [HintColor: UIButton] = [:]
-    private var selectedColor = HintColor.yellow
+    private var startTab: UIButton?
+    /// The selected color tab, or nil for the Game tab (the bare board, no clues). The app opens on Game, which fetches no hint pages.
+    private var selectedColor: HintColor?
     #if os(tvOS)
     /// tvOS has no date picker; only today and yesterday are allowed anyway, so two segments do.
     /// It's display-only: the color tabs are the focusable things, and Play/Pause flips the day.
@@ -16,7 +18,18 @@ final class HintsViewController: UIViewController {
     #endif
     private let dateRow = UIStackView()
     private let dateSpacer = UIView()
+    /// Removes every collection tag from the board. Only the Game tab has a board, so only it shows this.
+    private let clearAllButton = UIButton(type: .system)
     private let cardsStack = UIStackView()
+    /// Tabs and date, fixed above whatever the selected tab shows.
+    private let headerStack = UIStackView()
+    private let scrollView = UIScrollView()
+    /// The Game tab's page: the board centered between the date and the collector boxes, the boxes at the bottom.
+    private let startContainer = UIView()
+    private let boardArea = UILayoutGuide()
+    private let boxes = SolvedBoxesView()
+    private var boardGrid: BoardGridView?
+    private var boardGridWords: [String] = []
     private let contentStack = UIStackView()
     private let statusLabel = UILabel()
     private let spinner = UIActivityIndicatorView(style: .large)
@@ -30,6 +43,18 @@ final class HintsViewController: UIViewController {
     /// Withheld hints the reader chose to show ("source|date|color"). Kept for the session so
     /// switching tabs or dates doesn't hide them again. Nothing is saved to disk.
     private var revealed: Set<String> = []
+
+    /// The day's board (its four groups are the answers), by date. Only the ANSWERS row reads the groups.
+    private var boards: [String: Board] = [:]
+
+    /// Board requests in flight, by date. The Game tab needs only these, never the hint pages.
+    private var boardTasks: [String: Task<Board?, Never>] = [:]
+
+    /// Dates whose hint pages have been requested. They're fetched the first time a color tab is shown.
+    private var hintsRequested: Set<String> = []
+
+    /// Colors whose answers the reader confirmed showing ("date|color"). In memory only, like `revealed`.
+    private var revealedAnswers: Set<String> = []
 
     /// The sources, in display order.
     private let sources = SourceName.allCases.map(\.source)
@@ -71,6 +96,17 @@ final class HintsViewController: UIViewController {
         // The spacer (not the date control) absorbs the extra width, keeping the date at the leading edge.
         dateView.setContentHuggingPriority(.required, for: .horizontal)
         dateSpacer.setContentHuggingPriority(.fittingSizeLevel, for: .horizontal)
+        var clearAll = UIButton.Configuration.bordered()
+        clearAll.title = "Clear All"
+        clearAll.cornerStyle = .large
+        clearAllButton.configuration = clearAll
+        clearAllButton.accessibilityIdentifier = "clearAll"
+        clearAllButton.accessibilityLabel = "Clear all tags"
+        clearAllButton.setContentHuggingPriority(.required, for: .horizontal)
+        clearAllButton.addAction(UIAction { [weak self] _ in self?.boardGrid?.clearAllTags() }, for: .touchUpInside)
+        // Flush left, then the date beside it.
+        dateRow.addArrangedSubview(clearAllButton)
+        dateRow.setCustomSpacing(12, after: clearAllButton)
         dateRow.addArrangedSubview(dateView)
         dateRow.addArrangedSubview(dateSpacer)
         dateRow.alignment = .center
@@ -88,13 +124,16 @@ final class HintsViewController: UIViewController {
         spinner.hidesWhenStopped = true
 
         let content = contentStack
-        [tabsStack, dateRow, cardsStack, statusLabel, spinner].forEach(content.addArrangedSubview)
+        [cardsStack, statusLabel, spinner].forEach(content.addArrangedSubview)
+        [tabsStack, dateRow].forEach(headerStack.addArrangedSubview)
+        headerStack.axis = .vertical
+        headerStack.spacing = 24
+        headerStack.translatesAutoresizingMaskIntoConstraints = false
         content.axis = .vertical
         content.spacing = 24
         content.isLayoutMarginsRelativeArrangement = true
         content.translatesAutoresizingMaskIntoConstraints = false
 
-        let scrollView = UIScrollView()
         scrollView.alwaysBounceVertical = true
         #if !os(tvOS)
         refreshControl.addTarget(self, action: #selector(refreshPulled), for: .valueChanged)
@@ -103,11 +142,17 @@ final class HintsViewController: UIViewController {
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.addSubview(content)
         view.addSubview(scrollView)
+        view.addSubview(headerStack)
+        configureStartContainer()
 
         // The content is exactly as wide as the scroll view, so it scrolls vertically only.
         // Readable-width insets are applied as layout margins in viewDidLayoutSubviews.
         NSLayoutConstraint.activate([
-            scrollView.topAnchor.constraint(equalTo: view.topAnchor),
+            headerStack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 24),
+            headerStack.leadingAnchor.constraint(equalTo: view.readableContentGuide.leadingAnchor),
+            headerStack.trailingAnchor.constraint(equalTo: view.readableContentGuide.trailingAnchor),
+
+            scrollView.topAnchor.constraint(equalTo: headerStack.bottomAnchor),
             scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -129,6 +174,72 @@ final class HintsViewController: UIViewController {
         loadHints()
     }
 
+    /// Builds the Game page. The collector boxes sit at the bottom; the board is centered in the space
+    /// between the header (tabs and date) and those boxes.
+    private func configureStartContainer() {
+        startContainer.isHidden = true
+        startContainer.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(startContainer)
+
+        boxes.translatesAutoresizingMaskIntoConstraints = false
+        boxes.onTap = { [weak self] slot in
+            switch slot {
+            case .group(let number): self?.boardGrid?.tagSelection(number)
+            case .clear: self?.boardGrid?.tagSelection(nil)
+            }
+        }
+        startContainer.addSubview(boxes)
+        startContainer.addLayoutGuide(boardArea)
+
+        let readable = view.readableContentGuide
+        NSLayoutConstraint.activate([
+            startContainer.topAnchor.constraint(equalTo: headerStack.bottomAnchor),
+            startContainer.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            startContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            startContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+
+            // Width and height come from the board's tiles (see showStartBoard), so both stay one size.
+            boxes.centerXAnchor.constraint(equalTo: startContainer.centerXAnchor),
+            boxes.bottomAnchor.constraint(equalTo: startContainer.bottomAnchor, constant: -16),
+
+            // The board is centered in this area, which keeps at least 16pt clear above and below it.
+            boardArea.topAnchor.constraint(equalTo: startContainer.topAnchor, constant: 16),
+            boardArea.bottomAnchor.constraint(equalTo: boxes.topAnchor, constant: -16),
+            boardArea.leadingAnchor.constraint(equalTo: readable.leadingAnchor),
+            boardArea.trailingAnchor.constraint(equalTo: readable.trailingAnchor),
+        ])
+    }
+
+    /// Puts the 16-word grid in the Game page, centered in `boardArea`. Unchanged words keep the existing grid.
+    private func showStartBoard(words: [String]) {
+        if boardGridWords != words {
+            boardGrid?.removeFromSuperview()
+            let grid = BoardGridView(words: words)
+            grid.translatesAutoresizingMaskIntoConstraints = false
+            grid.onSelectionChange = { [weak self] count in self?.boxes.isActive = count > 0 }
+            boxes.isActive = false
+            startContainer.addSubview(grid)
+
+            // Full width when it fits; otherwise the height limit shrinks it (it keeps its shape).
+            let fullWidth = grid.widthAnchor.constraint(equalTo: boardArea.widthAnchor)
+            fullWidth.priority = .defaultHigh
+            NSLayoutConstraint.activate([
+                grid.centerXAnchor.constraint(equalTo: boardArea.centerXAnchor),
+                grid.centerYAnchor.constraint(equalTo: boardArea.centerYAnchor),
+                grid.widthAnchor.constraint(lessThanOrEqualTo: boardArea.widthAnchor),
+                grid.heightAnchor.constraint(lessThanOrEqualTo: boardArea.heightAnchor),
+                fullWidth,
+                // The collector boxes match the tiles, so if space runs out they shrink together.
+                boxes.widthAnchor.constraint(equalTo: grid.widthAnchor),
+                boxes.heightAnchor.constraint(equalTo: grid.tileHeightAnchor),
+            ])
+            boardGrid = grid
+            boardGridWords = words
+        }
+        startContainer.isHidden = false
+        scrollView.isHidden = true
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let readable = view.readableContentGuide.layoutFrame
@@ -141,48 +252,69 @@ final class HintsViewController: UIViewController {
 
     // MARK: - Color tabs
 
-    /// Four equal-width tabs, each filled with its group's color. The selected tab gets a heavy outline and bold title.
+    /// Five equal-width tabs: Game, then the four group colors. The selected tab gets a heavy outline and bold title.
     private func configureTabs() {
         tabsStack.axis = .horizontal
         tabsStack.distribution = .fillEqually
         tabsStack.spacing = 8
         tabsStack.accessibilityIdentifier = "colorTabs"
 
-        for color in HintColor.allCases {
-            var configuration = UIButton.Configuration.filled()
-            configuration.baseBackgroundColor = color.fillColor
-            configuration.baseForegroundColor = .black
-            configuration.cornerStyle = .large
-            configuration.contentInsets = NSDirectionalEdgeInsets(top: 14, leading: 4, bottom: 14, trailing: 4)
-            configuration.titleLineBreakMode = .byTruncatingTail
+        // Game comes first. It's white, so a thin gray outline keeps it visible when it isn't selected.
+        let start = makeTabButton(title: "Game", fill: .white, identifier: "tab-game", restingOutline: true) {
+            [weak self] in self?.select(nil)
+        }
+        start.isSelected = true
+        startTab = start
+        tabsStack.addArrangedSubview(start)
 
-            let button = UIButton(configuration: configuration, primaryAction: UIAction { [weak self] _ in
-                self?.select(color)
-            })
-            button.configurationUpdateHandler = { button in
-                var configuration = button.configuration
-                configuration?.attributedTitle = AttributedString(color.label, attributes: AttributeContainer([
-                    .font: UIFont.scaledTabFont(bold: button.isSelected),
-                    .foregroundColor: UIColor.black,
-                ]))
-                configuration?.background.strokeColor = .label
-                configuration?.background.strokeWidth = button.isSelected ? 4 : 0
-                button.configuration = configuration
+        for color in HintColor.allCases {
+            let button = makeTabButton(title: color.label, fill: color.fillColor, identifier: "tab-\(color.rawValue)") {
+                [weak self] in self?.select(color)
             }
-            button.accessibilityLabel = color.label
-            button.accessibilityIdentifier = "tab-\(color.rawValue)"
             tabButtons[color] = button
             tabsStack.addArrangedSubview(button)
         }
-        tabButtons[selectedColor]?.isSelected = true
     }
 
-    private func select(_ color: HintColor) {
+    private func makeTabButton(
+        title: String, fill: UIColor, identifier: String, restingOutline: Bool = false, action: @escaping () -> Void
+    ) -> UIButton {
+        var configuration = UIButton.Configuration.filled()
+        configuration.baseBackgroundColor = fill
+        configuration.baseForegroundColor = .black
+        configuration.cornerStyle = .large
+        configuration.contentInsets = NSDirectionalEdgeInsets(top: 14, leading: 4, bottom: 14, trailing: 4)
+        configuration.titleLineBreakMode = .byTruncatingTail
+
+        let button = UIButton(configuration: configuration, primaryAction: UIAction { _ in action() })
+        button.configurationUpdateHandler = { button in
+            var configuration = button.configuration
+            configuration?.attributedTitle = AttributedString(title, attributes: AttributeContainer([
+                .font: UIFont.scaledTabFont(bold: button.isSelected),
+                .foregroundColor: UIColor.black,
+            ]))
+            configuration?.background.strokeColor = button.isSelected ? .label : .systemGray3
+            configuration?.background.strokeWidth = button.isSelected ? 4 : (restingOutline ? 1 : 0)
+            button.configuration = configuration
+        }
+        button.accessibilityLabel = title
+        button.accessibilityIdentifier = identifier
+        return button
+    }
+
+    /// Selects a color tab, or the Game tab for nil.
+    private func select(_ color: HintColor?) {
         guard color != selectedColor else { return }
-        tabButtons[selectedColor]?.isSelected = false
+        selectedColor.flatMap { tabButtons[$0] }?.isSelected = false
+        startTab?.isSelected = false
         selectedColor = color
-        tabButtons[color]?.isSelected = true
-        render()
+        if let color { tabButtons[color]?.isSelected = true } else { startTab?.isSelected = true }
+        // Hint pages are fetched only once a color tab is first opened for the day.
+        if color != nil, !hintsRequested.contains(loadedDate.description) {
+            loadHints()
+        } else {
+            render()
+        }
     }
 
     // MARK: - Date
@@ -252,8 +384,9 @@ final class HintsViewController: UIViewController {
         "\(source.name)|\(date)"
     }
 
-    /// Fetches every source for the selected day at once. Each row appears as its source answers,
-    /// so one slow site doesn't hold up the others. Switching colors never refetches.
+    /// Fetches the day's board, and (only while a color tab is selected) every hint source at once.
+    /// Each row appears as its source answers, so one slow site doesn't hold up the others.
+    /// On the Game tab nothing but the board is requested. Switching colors never refetches.
     private func loadHints(useCache: Bool = true) {
         let date = PuzzleDate(date: selectedDate)
 
@@ -264,9 +397,32 @@ final class HintsViewController: UIViewController {
         if !useCache {
             sources.forEach { cache[cacheKey($0, date)] = nil }
         }
-        let toFetch = sources.filter { cache[cacheKey($0, date)] == nil }
+        let wantsHints = selectedColor != nil
+        let toFetch = wantsHints ? sources.filter { cache[cacheKey($0, date)] == nil } : []
         pending = Set(toFetch.map(\.name))
+        if wantsHints { hintsRequested.insert(date.description) }
         render()
+
+        // One board request is shared by every source (it's how answer lists are recognized) and
+        // also feeds the ANSWERS row. A board already fetched for this day is reused.
+        let fetcher = Fetcher()
+        let boardKey = date.description
+        let board: Task<Board?, Never>
+        if let known = boards[boardKey] {
+            board = Task { known }
+        } else if let inFlight = boardTasks[boardKey] {
+            board = inFlight
+        } else {
+            board = fetcher.boardTask(for: date)
+            boardTasks[boardKey] = board
+            Task { [weak self] in
+                let fetched = await board.value
+                guard let self else { return }
+                boardTasks[boardKey] = nil
+                if let fetched { boards[boardKey] = fetched }
+                render()
+            }
+        }
 
         guard !toFetch.isEmpty else {
             endRefreshing()
@@ -278,10 +434,6 @@ final class HintsViewController: UIViewController {
         if !isRefreshing {
             spinner.startAnimating()
         }
-
-        // One board-word request is shared by every source; it's how answer lists are recognized.
-        let fetcher = Fetcher()
-        let board = fetcher.boardWordsTask(for: date)
 
         loadTask = Task { [weak self] in
             await withTaskGroup(of: (String, Result<[Hint], HintError>).self) { group in
@@ -334,6 +486,28 @@ final class HintsViewController: UIViewController {
     /// Rebuilds the rows for the selected color: one card per source that has a hint for it.
     private func render() {
         cardsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        clearAllButton.isHidden = selectedColor != nil
+
+        startContainer.isHidden = true
+        scrollView.isHidden = false
+
+        // Game tab: just the 16 words, in the NYT's starting layout. No hints, no groups.
+        guard let selectedColor else {
+            if let words = boards[loadedDate.description]?.startingOrder, words.count == 16 {
+                showStartBoard(words: words)
+                show(status: nil)
+                return
+            }
+            // No board yet: the scroll view carries the spinner or the "not available" message.
+            startContainer.isHidden = true
+            scrollView.isHidden = false
+            if boardTasks[loadedDate.description] != nil {
+                show(status: "Loading the board…")
+            } else {
+                show(status: "The board for \(loadedDate) isn't available yet.")
+            }
+            return
+        }
 
         var anyLoaded = false
         for source in sources {
@@ -355,6 +529,17 @@ final class HintsViewController: UIViewController {
             }
         }
 
+        // The ANSWERS row goes last. It stays hidden until the reader asks and then confirms.
+        if let group = boards[loadedDate.description]?.groups[selectedColor] {
+            let answersKey = "\(loadedDate)|\(selectedColor.rawValue)"
+            let color = selectedColor
+            cardsStack.addArrangedSubview(HintCardView(
+                color: color,
+                answers: "\(group.title)\n\(group.words.joined(separator: ", "))",
+                isRevealed: revealedAnswers.contains(answersKey),
+                onReveal: { [weak self] in self?.confirmShowAnswers(for: color, key: answersKey) }))
+        }
+
         // With nothing to show, one status message beats a stack of identical failure rows.
         if pending.isEmpty, !anyLoaded, let error = sources.compactMap({ failures[$0.name] }).first {
             cardsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
@@ -364,6 +549,21 @@ final class HintsViewController: UIViewController {
         } else {
             show(status: nil)
         }
+    }
+
+    /// Showing answers needs a second, deliberate step: the button only opens this confirmation.
+    /// "Cancel" is the default action, so a stray tap or Return key can't reveal anything.
+    private func confirmShowAnswers(for color: HintColor, key: String) {
+        let alert = UIAlertController(
+            title: "Show the \(color.label.lowercased()) answers?",
+            message: "This spoils the \(color.label.lowercased()) group for \(loadedDate). You can't undo it until the app is reopened.",
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Keep hidden", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Show answers", style: .destructive) { [weak self] _ in
+            self?.revealedAnswers.insert(key)
+            self?.render()
+        })
+        present(alert, animated: true)
     }
 
     private func announceResult() {

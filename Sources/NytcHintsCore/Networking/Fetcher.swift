@@ -14,7 +14,7 @@ public struct Fetcher: Sendable {
     }
 
     public func fetchAll(_ sources: [any HintSource], for date: PuzzleDate) async -> [HintSet] {
-        let board = boardWordsTask(for: date)
+        let board = boardTask(for: date)
         return await withTaskGroup(of: (Int, HintSet).self) { group in
             for (index, source) in sources.enumerated() {
                 group.addTask {
@@ -29,17 +29,17 @@ public struct Fetcher: Sendable {
         }
     }
 
-    /// Starts fetching the day's board words. Pass the task to `fetch` for each source so they share one request.
-    public func boardWordsTask(for date: PuzzleDate) -> Task<Set<String>?, Never> {
-        Task { await boardWords(for: date) }
+    /// Starts fetching the day's board. Pass the task to `fetch` for each source so they share one request.
+    public func boardTask(for date: PuzzleDate) -> Task<Board?, Never> {
+        Task { await board(for: date) }
     }
 
-    /// Fetches one source. `board` is the shared board-word request from `boardWordsTask`; without it
+    /// Fetches one source. `board` is the shared board request from `boardTask`; without it
     /// the board is fetched here.
     public func fetch(
-        _ source: any HintSource, for date: PuzzleDate, board: Task<Set<String>?, Never>? = nil
+        _ source: any HintSource, for date: PuzzleDate, board: Task<Board?, Never>? = nil
     ) async -> Result<[Hint], HintError> {
-        let board = board ?? boardWordsTask(for: date)
+        let board = board ?? boardTask(for: date)
         var body = await get(source.url(for: date))
         for url in source.fallbackURLs(for: date) {
             guard case .failure(.badStatus(404)) = body else { break }
@@ -49,7 +49,7 @@ public struct Fetcher: Sendable {
         switch body {
         case .success(let data):
             // Started before the page request, so by now it's normally done.
-            let boardWords = await board.value
+            let boardWords = await board.value?.words
             return Result { () throws(HintError) in
                 try source.parse(data, for: date)
                     .validated(boardWords: boardWords, withholdAll: source.withholdsAllHints)
@@ -59,22 +59,38 @@ public struct Fetcher: Sendable {
         }
     }
 
-    /// The 16 words on the day's board, from the NYT's own puzzle feed, or nil if unavailable.
-    /// Used only to recognize hints that give the answers away. The words are never shown.
-    public func boardWords(for date: PuzzleDate) async -> Set<String>? {
+    /// The day's board (the 16 words and their four groups), from the NYT's own puzzle feed, or nil
+    /// if unavailable. Its words are used to recognize hints that give the answers away. The groups
+    /// are the answers: only an explicit, confirmed "show answers" action may display them.
+    public func board(for date: PuzzleDate) async -> Board? {
         guard let url = URL(string: "https://www.nytimes.com/svc/connections/v2/\(date).json"),
               case .success(let data) = await get(url),
               let puzzle = try? JSONDecoder().decode(NYTPuzzle.self, from: data),
               puzzle.printDate == "\(date)"
         else { return nil }
-        let words = Set(puzzle.categories.flatMap(\.cards).map { $0.content.uppercased() })
-        // Anything but a full board means the feed changed shape, so don't trust it.
-        return words.count == 16 ? words : nil
+        // The feed lists the groups yellow, green, blue, purple. Anything but four groups of four
+        // distinct words means it changed shape, so don't trust it.
+        guard puzzle.categories.count == HintColor.allCases.count,
+              puzzle.categories.allSatisfy({ $0.cards.count == 4 })
+        else { return nil }
+        var groups: [HintColor: Board.Group] = [:]
+        for (color, category) in zip(HintColor.allCases, puzzle.categories) {
+            groups[color] = Board.Group(title: category.title, words: category.cards.map { $0.content.uppercased() })
+        }
+        // Each card carries its slot (0-15) on the starting grid. Use it only if the slots are exactly 0...15.
+        let cards = puzzle.categories.flatMap(\.cards)
+        var layout: [String] = []
+        if Set(cards.compactMap(\.position)) == Set(0..<16) {
+            layout = cards.sorted { ($0.position ?? 0) < ($1.position ?? 0) }.map { $0.content.uppercased() }
+        }
+        let board = Board(groups: groups, startingOrder: layout)
+        return board.words.count == 16 ? board : nil
     }
 
     private struct NYTPuzzle: Decodable {
         struct Category: Decodable {
-            struct Card: Decodable { let content: String }
+            struct Card: Decodable { let content: String; let position: Int? }
+            let title: String
             let cards: [Card]
         }
         let printDate: String

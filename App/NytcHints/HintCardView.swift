@@ -1,35 +1,72 @@
 import NytcHintsCore
 import UIKit
 
-/// One colored card showing a source's name and its hint for the selected color.
+/// One colored card: a caption (a source name, or "ANSWERS") and its text.
 ///
-/// A withheld hint shows its placeholder and a "Show hint anyway" button. Tapping it calls `onReveal`;
-/// the owner then rebuilds the card with `isRevealed` set, which shows the hidden text.
+/// A card can start hidden: it shows a placeholder and a button. Tapping the button calls `onReveal`;
+/// the owner then rebuilds the card with `isRevealed` set, which shows the hidden text. The owner
+/// decides what happens in between, such as asking the reader to confirm.
 final class HintCardView: UIView {
     private let colorLabel = UILabel()
     private let hintLabel = UILabel()
     private let revealButton = UIButton(type: .system)
 
-    init(sourceName: String, hint: Hint, isRevealed: Bool = false, onReveal: (() -> Void)? = nil) {
+    /// A source's hint for one color. A withheld hint offers "Show hint anyway".
+    convenience init(sourceName: String, hint: Hint, isRevealed: Bool = false, onReveal: (() -> Void)? = nil) {
+        self.init(
+            caption: sourceName,
+            color: hint.color,
+            text: hint.text,
+            hiddenText: hint.isWithheld ? hint.hiddenText : nil,
+            isRevealed: isRevealed,
+            revealTitle: "Show hint anyway",
+            revealHint: "Shows this hint even though it may give away the answers",
+            revealIdentifier: "revealHint",
+            spokenName: "\(hint.color.label) hint from \(sourceName)",
+            spokenWhenHidden: "withheld: it may give away the answers",
+            onReveal: onReveal)
+    }
+
+    /// The color's answers, hidden until the reader asks for them. `answers` is read only once `isRevealed`.
+    convenience init(color: HintColor, answers: String, isRevealed: Bool, onReveal: (() -> Void)?) {
+        self.init(
+            caption: "Answers",
+            color: color,
+            text: "Answers hidden",
+            hiddenText: answers,
+            isRevealed: isRevealed,
+            revealTitle: "Show answers",
+            revealHint: "Asks you to confirm, then shows the answers for this color",
+            revealIdentifier: "revealAnswers",
+            spokenName: "\(color.label) answers",
+            spokenWhenHidden: "hidden",
+            onReveal: onReveal)
+    }
+
+    private init(
+        caption: String, color: HintColor, text: String, hiddenText: String?, isRevealed: Bool,
+        revealTitle: String, revealHint: String, revealIdentifier: String,
+        spokenName: String, spokenWhenHidden: String, onReveal: (() -> Void)?
+    ) {
         super.init(frame: .zero)
 
         // The hidden text is read only here, and only once the reader has asked for it.
-        let revealedText = isRevealed ? hint.hiddenText : nil
-        let canReveal = hint.isWithheld && hint.hiddenText != nil && !isRevealed
+        let revealedText = isRevealed ? hiddenText : nil
+        let isHidden = hiddenText != nil && !isRevealed
 
-        backgroundColor = hint.color.fillColor
+        backgroundColor = color.fillColor
         layer.cornerRadius = 14
         layer.cornerCurve = .continuous
 
-        colorLabel.text = sourceName.uppercased()
+        colorLabel.text = caption.uppercased()
         colorLabel.font = .scaled(.caption1, weight: .bold)
         // 75% black keeps at least 5:1 contrast on all four tile colors (60% was 3.7:1 on purple).
         colorLabel.textColor = UIColor.black.withAlphaComponent(0.75)
         colorLabel.adjustsFontForContentSizeCategory = true
 
-        hintLabel.text = revealedText ?? hint.text
-        if hint.isWithheld, revealedText == nil {
-            // Make it clear the app hid this hint, so it doesn't read as the source having none.
+        hintLabel.text = revealedText ?? text
+        if isHidden {
+            // Make it clear the app hid this, so it doesn't read as the source having none.
             hintLabel.font = .scaled(.body, weight: .regular).italic()
             hintLabel.textColor = UIColor.black.withAlphaComponent(0.75)
         } else {
@@ -44,16 +81,16 @@ final class HintCardView: UIView {
         stack.spacing = 6
         stack.translatesAutoresizingMaskIntoConstraints = false
 
-        if canReveal {
+        if isHidden {
             var configuration = UIButton.Configuration.tinted()
-            configuration.title = "Show hint anyway"
+            configuration.title = revealTitle
             configuration.baseForegroundColor = .black
             configuration.baseBackgroundColor = .white
             configuration.cornerStyle = .capsule
             configuration.buttonSize = .small
             revealButton.configuration = configuration
-            revealButton.accessibilityIdentifier = "revealHint"
-            revealButton.accessibilityHint = "Shows this hint even though it may give away the answers"
+            revealButton.accessibilityIdentifier = revealIdentifier
+            revealButton.accessibilityHint = revealHint
             revealButton.addAction(UIAction { _ in onReveal?() }, for: .touchUpInside)
             // Left-aligned at its natural size, not stretched across the card.
             let row = UIStackView(arrangedSubviews: [revealButton, UIView()])
@@ -70,18 +107,15 @@ final class HintCardView: UIView {
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -22),
         ])
 
-        let withheldLabel = "\(hint.color.label) hint from \(sourceName) withheld: it may give away the answers"
-        if canReveal {
+        if isHidden {
             // The button must stay reachable, so the card can't be one combined element.
             isAccessibilityElement = false
             hintLabel.isAccessibilityElement = true
-            hintLabel.accessibilityLabel = withheldLabel
+            hintLabel.accessibilityLabel = "\(spokenName) \(spokenWhenHidden)"
             accessibilityElements = [hintLabel, revealButton]
         } else {
             isAccessibilityElement = true
-            accessibilityLabel = hint.isWithheld && revealedText == nil
-                ? withheldLabel
-                : "\(hint.color.label) hint from \(sourceName): \(revealedText ?? hint.text)"
+            accessibilityLabel = "\(spokenName): \(revealedText ?? text)"
         }
     }
 
